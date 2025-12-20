@@ -1,8 +1,10 @@
 import sqlite3
 from datetime import datetime
-from config import DATABASE 
+from config import DATABASE, BONUS_AMOUNT
 import os
 import cv2
+import numpy as np
+from math import sqrt, ceil, floor
 
 class DatabaseManager:
     def __init__(self, database):
@@ -14,7 +16,8 @@ class DatabaseManager:
             conn.execute('''
             CREATE TABLE IF NOT EXISTS users (
                 user_id INTEGER PRIMARY KEY,
-                user_name TEXT
+                user_name TEXT,
+                bonus_count INTEGER DEFAULT 0
             )
         ''')
 
@@ -41,7 +44,7 @@ class DatabaseManager:
     def add_user(self, user_id, user_name):
         conn = sqlite3.connect(self.database)
         with conn:
-            conn.execute('INSERT INTO users VALUES (?, ?)', (user_id, user_name))
+            conn.execute('INSERT INTO users (user_id, user_name) VALUES (?, ?)', (user_id, user_name))
             conn.commit()
 
     def add_prize(self, data):
@@ -54,12 +57,14 @@ class DatabaseManager:
         win_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         conn = sqlite3.connect(self.database)
         with conn:
-            cur = conn.cursor() 
+            cur = conn.cursor()
             cur.execute("SELECT * FROM winners WHERE user_id = ? AND prize_id = ?", (user_id, prize_id))
             if cur.fetchall():
                 return 0
             else:
                 conn.execute('''INSERT INTO winners (user_id, prize_id, win_time) VALUES (?, ?, ?)''', (user_id, prize_id, win_time))
+                # Начисляем бонусы за победу
+                cur.execute("UPDATE users SET bonus_count = bonus_count + ? WHERE user_id = ?", (BONUS_AMOUNT, user_id))
                 conn.commit()
                 return 1
 
@@ -114,6 +119,15 @@ class DatabaseManager:
                 LIMIT 10
             ''')
         return cur.fetchall()
+    
+    def get_winners_img(self, user_id):
+        conn = sqlite3.connect(self.database)
+        with conn:
+            cur = conn.cursor()
+            cur.execute(''' 
+    SELECT image FROM winners 
+    INNER JOIN prizes ON winners.prize_id = prizes.prize_id WHERE user_id = ?''', (user_id, ))
+            return cur.fetchall()
         
   
 def hide_img(img_name):
@@ -122,6 +136,47 @@ def hide_img(img_name):
     pixelated_image = cv2.resize(blurred_image, (30, 30), interpolation=cv2.INTER_NEAREST)
     pixelated_image = cv2.resize(pixelated_image, (image.shape[1], image.shape[0]), interpolation=cv2.INTER_NEAREST)
     cv2.imwrite(f'hidden_img/{img_name}', pixelated_image)
+
+
+def create_collage(image_paths):
+    images = []
+    for path in image_paths:
+        image = cv2.imread(path)
+        images.append(image)
+
+    num_images = len(images)
+    num_cols = floor(sqrt(num_images)) # Поиск количество картинок по горизонтали
+    num_rows = ceil(num_images/num_cols)  # Поиск количество картинок по вертикали
+    # Создание пустого коллажа
+    collage = np.zeros((num_rows * images[0].shape[0], num_cols * images[0].shape[1], 3), dtype=np.uint8)
+    # Размещение изображений на коллаже
+    for i, image in enumerate(images):
+        row = i // num_cols
+        col = i % num_cols
+        collage[row*image.shape[0]:(row+1)*image.shape[0], col*image.shape[1]:(col+1)*image.shape[1], :] = image
+    return collage
+
+
+def main():
+    m = DatabaseManager(DATABASE)
+    info = m.get_winners_img("user_id")
+    prizes = [x[0] for x in info]
+    image_paths = os.listdir('img')
+    image_paths = [f'img/{x}' if x in prizes else f'hidden_img/{x}' for x in image_paths]
+    collage = create_collage(image_paths)
+
+    cv2.imshow('Collage', collage)
+    cv2.waitKey(0)
+    cv2.destroyAllWindows()
+
+if __name__ == '__main__':
+    manager = DatabaseManager(DATABASE)
+    manager.create_tables()
+    prizes_img = os.listdir('img')
+    data = [(x,) for x in prizes_img]
+    manager.add_prize(data)
+    # Вызов основной функции
+    main()
 
 if __name__ == '__main__':
     manager = DatabaseManager(DATABASE)
